@@ -1696,6 +1696,35 @@ $('fba-load').addEventListener('click',()=>withButton($('fba-load'),'正在读�
 }));
 $('fba-export').addEventListener('click',()=>{if(fbaResult)saveCsv([['SKU','ASIN','商品','可售','入库途中','预留','不可售','合计'],...fbaResult.items.map(i=>[i.sku,i.asin,i.title,i.fulfillable,i.inbound,i.reserved,i.unfulfillable,i.total])],'亚马逊物流库存_'+fbaResult.marketplace+'.csv');});
 
+// Time range selects: "最近 N 天", or a chosen period ("自定义时间段…") with a start and an end date.
+// Dates are the marketplace's own calendar days; the server checks order, future dates and the longest span.
+const dayText=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+function periodPicker(selectId,longest){
+  const select=$(selectId),box=el('span','period-range'),from=el('input'),to=el('input');
+  for(const [input,label] of [[from,'开始日期'],[to,'结束日期']]){input.type='date';input.setAttribute('aria-label',label);input.title=label;}
+  box.append(from,el('span','period-to','至'),to);box.hidden=true;box.title='按站点当地日期；一次最多 '+longest+' 天，最早两年前';
+  select.append(new Option('自定义时间段…','custom'));select.after(box);
+  select.addEventListener('change',()=>{
+    box.hidden=select.value!=='custom'||select.hidden;
+    if(select.value!=='custom')return;
+    const today=new Date(),earliest=new Date(today);earliest.setDate(today.getDate()-730);
+    for(const input of [from,to]){input.max=dayText(today);input.min=dayText(earliest);}
+    if(!to.value)to.value=dayText(today);
+    if(!from.value){const start=new Date(today);start.setDate(today.getDate()-6);from.value=dayText(start);}
+    from.focus();
+  });
+  return {box,from,to};
+}
+const PERIODS={orders:periodPicker('orders-days',30),sales:periodPicker('sales-days',90),export:periodPicker('export-days',30)};
+function periodBody(selectId,name){
+  if($(selectId).value!=='custom')return {days:Number($(selectId).value)};
+  const {from,to}=PERIODS[name];
+  if(!from.value||!to.value)throw new Error('请选择开始日期和结束日期');
+  if(from.value>to.value)throw new Error('开始日期不能晚于结束日期');
+  return {start:from.value,end:to.value};
+}
+const periodText=data=>data.start?' '+data.start+' 至 '+data.end+'（'+data.days+' 天）':'最近 '+data.days+' 天';
+
 // Orders: no buyer details are requested or shown.
 const ORDER_STATUS={Pending:'待付款确认',Unshipped:'待发货',PartiallyShipped:'部分发货',Shipped:'已发货',Canceled:'已取消',Unfulfillable:'无法配送',PendingAvailability:'待到货',InvoiceUnconfirmed:'待确认发票'};
 let ordersResult=null;
@@ -1720,22 +1749,24 @@ function renderOrders(){
   }));
 }
 $('orders-form').addEventListener('submit',event=>{event.preventDefault();withButton($('orders-load'),'正在读取…',async()=>{
+  let range;try{range=periodBody('orders-days','orders');}catch(e){$('orders-status-text').textContent=e.message;throw e;}
   $('orders-status-text').textContent='正在读取订单…';
   const fresh=freshness('orders-market');let result;
-  try{result=await postJSON('/api/amazon/orders',{marketplace:$('orders-market').value,days:Number($('orders-days').value),status:$('orders-status').value});}catch(e){if(!fresh()){$('orders-status-text').textContent='';reloadIfShowing('orders');return;}$('orders-status-text').textContent=e.message;throw e;}
+  try{result=await postJSON('/api/amazon/orders',{marketplace:$('orders-market').value,...range,status:$('orders-status').value});}catch(e){if(!fresh()){$('orders-status-text').textContent='';reloadIfShowing('orders');return;}$('orders-status-text').textContent=e.message;throw e;}
   if(!fresh()){$('orders-status-text').textContent='';reloadIfShowing('orders');return;}
   ordersResult=result;
-  $('orders-status-text').textContent=ordersResult.marketplace+' 站点最近 '+ordersResult.days+' 天：'+ordersResult.orders.length+' 个订单。'+(ordersResult.truncated?'订单较多，只读取了最新的 '+ordersResult.orders.length+' 个；完整明细请用“销售与报告”里的订单报告。':'');renderOrders();
+  $('orders-status-text').textContent=ordersResult.marketplace+' 站点'+periodText(ordersResult)+'：'+ordersResult.orders.length+' 个订单。'+(ordersResult.truncated?'订单较多，只读取了最新的 '+ordersResult.orders.length+' 个；完整明细请用“销售与报告”里的订单报告。':'');renderOrders();
 });});
-$('orders-export').addEventListener('click',()=>{if(ordersResult)saveCsv([['订单号','下单时间','状态','配送','金额','币种','已发','未发','最晚发货'],...ordersResult.orders.map(o=>[o.id,o.purchased,ORDER_STATUS[o.status]||o.status,o.channel,o.total.amount,o.total.currency,o.shipped,o.unshipped,o.ship_by])],'订单_'+ordersResult.marketplace+'.csv');});
+$('orders-export').addEventListener('click',()=>{if(ordersResult)saveCsv([['订单号','下单时间','状态','配送','金额','币种','已发','未发','最晚发货'],...ordersResult.orders.map(o=>[o.id,o.purchased,ORDER_STATUS[o.status]||o.status,o.channel,o.total.amount,o.total.currency,o.shipped,o.unshipped,o.ship_by])],'订单_'+ordersResult.marketplace+(ordersResult.start?'_'+ordersResult.start+'_至_'+ordersResult.end:'')+'.csv');});
 
 // Sales per day, and reports Amazon prepares on request.
 $('sales-form').addEventListener('submit',event=>{event.preventDefault();withButton($('sales-load'),'正在读取…',async()=>{
+  let range;try{range=periodBody('sales-days','sales');}catch(e){$('sales-status').textContent=e.message;throw e;}
   $('sales-status').textContent='正在读取销售数据…';let data;
   const fresh=freshness('sales-market');
-  try{data=await postJSON('/api/amazon/sales',{marketplace:$('sales-market').value,days:Number($('sales-days').value)});}catch(e){if(!fresh()){$('sales-status').textContent='';reloadIfShowing('sales');return;}$('sales-status').textContent=e.message;throw e;}
+  try{data=await postJSON('/api/amazon/sales',{marketplace:$('sales-market').value,...range});}catch(e){if(!fresh()){$('sales-status').textContent='';reloadIfShowing('sales');return;}$('sales-status').textContent=e.message;throw e;}
   if(!fresh()){$('sales-status').textContent='';reloadIfShowing('sales');return;}
-  $('sales-result').hidden=false;$('sales-status').textContent=data.marketplace+' 站点最近 '+data.days+' 天，按当地日期统计；今天的数字还会变化。';
+  $('sales-result').hidden=false;$('sales-status').textContent=data.marketplace+' 站点'+periodText(data)+'，按当地日期统计；包含今天时，今天的数字还会变化。';
   countBoxes('sales-counts',[['销售额 '+data.currency,data.sales,''],['订单数',data.orders,''],['件数',data.units,'']]);
   barChart($('sales-chart'),data.rows.map(row=>({label:row.date.slice(5),value:Number(row.sales)||0,tip:row.date+' · '+(row.sales||0)+' '+row.currency+' · '+row.orders+' 单 · '+row.units+' 件'})),data.currency);
   const top=Math.max(1,...data.rows.map(r=>Number(r.sales)||0));
@@ -1743,7 +1774,7 @@ $('sales-form').addEventListener('submit',event=>{event.preventDefault();withBut
 });});
 let exportId='',exportTimer,exportSequence=0;
 const EXPORT_STATES={IN_QUEUE:'排队中',IN_PROGRESS:'生成中'};
-$('export-kind').addEventListener('change',()=>{$('export-days').hidden=$('export-kind').value!=='orders';});
+$('export-kind').addEventListener('change',()=>{$('export-days').hidden=$('export-kind').value!=='orders';PERIODS.export.box.hidden=$('export-days').hidden||$('export-days').value!=='custom';});
 async function pollExport(sequence,started){
   if(sequence!==exportSequence)return;
   try{
@@ -1761,8 +1792,10 @@ async function pollExport(sequence,started){
   }catch(e){if(sequence!==exportSequence)return;$('export-status').textContent=e.message;$('export-create').disabled=false;}
 }
 $('export-form').addEventListener('submit',async event=>{
-  event.preventDefault();if($('export-create').disabled)return;clearTimeout(exportTimer);const sequence=++exportSequence;$('export-create').disabled=true;$('export-result').hidden=true;$('export-download').hidden=true;$('export-status').textContent='正在向亚马逊申请报告…';
-  try{const made=await postJSON('/api/amazon/report/create',{kind:$('export-kind').value,marketplace:$('export-market').value,days:Number($('export-days').value)});if(sequence!==exportSequence)return;exportId=made.id;exportTimer=setTimeout(()=>pollExport(sequence,Date.now()),8000);$('export-status').textContent='已申请“'+made.label+'”，亚马逊正在准备，通常需要 1–5 分钟。';}
+  event.preventDefault();if($('export-create').disabled)return;
+  let range={};if($('export-kind').value==='orders'){try{range=periodBody('export-days','export');}catch(e){$('export-status').textContent=e.message;notify(e.message,true);return;}}
+  clearTimeout(exportTimer);const sequence=++exportSequence;$('export-create').disabled=true;$('export-result').hidden=true;$('export-download').hidden=true;$('export-status').textContent='正在向亚马逊申请报告…';
+  try{const made=await postJSON('/api/amazon/report/create',{kind:$('export-kind').value,marketplace:$('export-market').value,...range});if(sequence!==exportSequence)return;exportId=made.id;exportTimer=setTimeout(()=>pollExport(sequence,Date.now()),8000);$('export-status').textContent='已申请“'+made.label+'”，亚马逊正在准备，通常需要 1–5 分钟。';}
   catch(e){if(sequence!==exportSequence)return;$('export-status').textContent=e.message;$('export-create').disabled=false;notify(e.message,true);}
 });
 $('export-download').addEventListener('click',()=>withButton($('export-download'),'正在下载…',async()=>{

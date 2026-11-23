@@ -752,3 +752,8 @@ a.kpi:hover{transform:translateY(-2px);box-shadow:var(--shadow);border-color:var
 .ops-grid-del{border:0;background:none;color:var(--faint,#9a958b);font-size:16px;line-height:1;cursor:pointer;padding:4px 8px;border-radius:6px}
 .ops-grid-del:hover{color:var(--danger);background:var(--danger-soft)}
 .ops-grid-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px}
+/* Chosen time period next to a "最近 N 天" select */
+.period-range{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.period-range[hidden]{display:none}
+.period-range input[type=date]{width:auto;min-width:9.5em;font-family:inherit}
+.period-to{color:var(--muted);font-size:13px}

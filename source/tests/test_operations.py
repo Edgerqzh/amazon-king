@@ -55,6 +55,34 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertEqual((result['units'], result['orders'], result['sales'], result['currency']), (4, 3, '80.5', 'AED'));self.assertEqual(result['rows'][0]['date'], '2026-11-12')
         url = fake.api()[0].url;self.assertIn('2026-11-12T00%3A00%3A00%2B04%3A00--2026-11-13T14%3A00%3A00%2B04%3A00', url);self.assertIn('granularityTimeZone=Asia%2FDubai', url)
 
+    def test_chosen_period_uses_whole_local_days(self):
+        # NOW is 2026-11-13 14:00 in Dubai (UTC+4).
+        fake = Amazon();c = client(fake)
+        fake.replies = [(200, {'payload': {'Orders': []}})]
+        result = operations.orders(c, 'AE', status='', now=NOW, start='2026-11-01', end='2026-11-05')
+        self.assertEqual((result['start'], result['end'], result['days']), ('2026-11-01', '2026-11-05', 5))
+        url = fake.api()[0].url
+        self.assertIn('CreatedAfter=2026-10-31T20%3A00%3A00Z', url);self.assertIn('CreatedBefore=2026-11-05T20%3A00%3A00Z', url)
+        fake.replies = [(200, {'payload': {'Orders': []}})]
+        result = operations.orders(c, 'AE', now=NOW, start='2026-11-13', end='2026-11-13')
+        self.assertNotIn('CreatedBefore', fake.api()[1].url)  # a period ending today runs up to now
+        self.assertEqual((result['start'], result['end'], result['days']), ('2026-11-13', '2026-11-13', 1))
+        fake.replies = [(200, {'payload': []})]
+        result = operations.sales(c, 'AE', now=NOW, start='2026-11-10', end='2026-11-11')
+        self.assertIn('2026-11-10T00%3A00%3A00%2B04%3A00--2026-11-12T00%3A00%3A00%2B04%3A00', fake.api()[2].url)
+        self.assertEqual((result['start'], result['end'], result['days']), ('2026-11-10', '2026-11-11', 2))
+        reports = operations.Reports();fake.replies = [(202, {'reportId': '50002'})]
+        made = reports.create(c, 'orders', 'AE', now=NOW, start='2026-10-20', end='2026-11-13')
+        body = json.loads(fake.api()[3].body)
+        self.assertEqual((body['dataStartTime'], body['dataEndTime']), ('2026-10-19T20:00:00Z', '2026-11-13T10:00:00Z'))
+        self.assertIn('2026-10-20 至 2026-11-13', made['label'])
+        for start, end, message in (('2026-11-05', '2026-11-01', '不能晚于结束'), ('2026-11-01', '2026-11-14', '不能晚于今天'),
+                                    ('2026-10-01', '2026-11-05', '最多查 30 天'), ('2026/11/01', '2026-11-05', '年-月-日'),
+                                    ('2026-02-30', '2026-03-01', '不是有效日期'), ('2024-11-01', '2024-11-05', '两年'), ('2026-11-01', None, '结束日期')):
+            with self.assertRaisesRegex(ValueError, message):operations.orders(c, 'AE', now=NOW, start=start, end=end)
+        with self.assertRaisesRegex(ValueError, '最多查 90 天'):operations.sales(c, 'AE', now=NOW, start='2026-08-01', end='2026-11-13')
+        self.assertEqual(len(fake.api()), 4)  # refused periods never reach Amazon
+
     def test_overview_keeps_the_part_that_worked(self):
         fake = Amazon();c = client(fake)
         fake.replies = [(200, {'payload': [{'interval': '2026-11-13T00:00+04:00--x', 'unitCount': 2, 'orderCount': 1, 'totalSales': {'amount': '40', 'currencyCode': 'AED'}}]}), (403, {'errors': [{'code': 'Unauthorized', 'message': 'denied'}]})]

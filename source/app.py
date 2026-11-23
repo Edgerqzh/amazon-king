@@ -310,11 +310,11 @@ class Handler(BaseHTTPRequestHandler):
         if route == 'overview':
             self.send(operations.overview(client, market))
         elif route == 'orders':
-            self.send(operations.orders(client, market, body.get('days', 7), body.get('status', '')))
+            self.send(operations.orders(client, market, body.get('days', 7), body.get('status', ''), start=body.get('start'), end=body.get('end')))
         elif route == 'order-items':
             self.send(operations.order_items(client, body.get('id')))
         elif route == 'sales':
-            self.send(operations.sales(client, market, body.get('days', 14)))
+            self.send(operations.sales(client, market, body.get('days', 14), start=body.get('start'), end=body.get('end')))
         elif route == 'fba-inventory':
             self.send(operations.fba_inventory(client, market, body.get('skus') or None))
         elif route == 'offers-watch':
@@ -389,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
             # Sends Amazon's own review request for the orders a person ticked and confirmed.
             self.send(self.server.reviews.send(client, name, market, body.get('orders'), body.get('confirmed')))
         elif route == 'report/create':
-            self.send(self.server.spapi_reports.create(client, body.get('kind'), market, body.get('days', 7)))
+            self.send(self.server.spapi_reports.create(client, body.get('kind'), market, body.get('days', 7), start=body.get('start'), end=body.get('end')))
         elif route == 'report':
             self.send(self.server.spapi_reports.get(client, body.get('id')))
         elif route == 'report/download':

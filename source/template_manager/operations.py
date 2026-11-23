@@ -49,19 +49,76 @@ def stamp(moment):
     return moment.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def market_zone(marketplace):
+    if marketplace == 'US':
+        try:
+            return ZoneInfo(ZONE[marketplace])
+        except ZoneInfoNotFoundError:
+            with (Path(__file__).parent / 'zoneinfo' / 'America_Los_Angeles').open('rb') as stream:
+                return ZoneInfo.from_file(stream, key=ZONE[marketplace])
+    return datetime.timezone(datetime.timedelta(hours=UTC_OFFSET[marketplace]))
+
+
+HISTORY_DAYS = 730  # Amazon keeps about two years of order and sales history.
+
+
+def date_range(marketplace, start, end, longest, now=None):
+    """A chosen period of whole local days at the marketplace: (start, end, number of days).
+
+    start/end are 'YYYY-MM-DD' in the marketplace's own time zone; end is included and capped at now.
+    """
+    def day(value, label):
+        if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+            raise ValueError('%s应为 年-月-日 格式，例如 2026-11-01' % label)
+        try:
+            return datetime.date.fromisoformat(value)
+        except ValueError:
+            raise ValueError('%s不是有效日期：%s' % (label, value)) from None
+    first, last = day(start, '开始日期'), day(end, '结束日期')
+    zone = market_zone(marketplace)
+    local = (now or datetime.datetime.now(UTC)).astimezone(zone)
+    if first > last:
+        raise ValueError('开始日期不能晚于结束日期')
+    if last > local.date():
+        raise ValueError('结束日期不能晚于今天（%s 当地日期 %s）' % (marketplace, local.date().isoformat()))
+    if (local.date() - first).days > HISTORY_DAYS:
+        raise ValueError('开始日期太早：亚马逊一般只保留最近两年的数据')
+    count = (last - first).days + 1
+    if count > longest:
+        raise ValueError('一次最多查 %d 天，请缩短时间段' % longest)
+    begin = datetime.datetime.combine(first, datetime.time(), zone)
+    finish = min(datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time(), zone), local)
+    return begin, finish, count
+
+
+def period(result, begin=None, finish=None):
+    """Add the chosen dates to a reply so the page can say which period it shows."""
+    if begin is not None:
+        result.update(start=begin.date().isoformat(), end=(finish - datetime.timedelta(seconds=1)).date().isoformat())
+    return result
+
+
 def money(value):
     value = value if isinstance(value, dict) else {}
     return {'amount': str(value.get('Amount', value.get('amount', '')) or ''), 'currency': value.get('CurrencyCode', value.get('currencyCode', '')) or ''}
 
 
 # --- orders (read-only, no buyer details) ---------------------------------------
-def orders(client, marketplace, days=7, status='', now=None):
+def orders(client, marketplace, days=7, status='', now=None, start=None, end=None):
     market = spapi.marketplace_id(marketplace, getattr(client, 'region', None))
-    whole(days, 1, 30, '天数')
     if status not in ORDER_FILTERS:
         raise ValueError('订单状态筛选无效')
     now = now or datetime.datetime.now(UTC)
-    query = {'MarketplaceIds': market, 'CreatedAfter': stamp(now - datetime.timedelta(days=days)), 'MaxResultsPerPage': 100}
+    begin = finish = None
+    if start is not None or end is not None:
+        begin, finish, days = date_range(marketplace, start, end, 30, now)
+        query = {'MarketplaceIds': market, 'CreatedAfter': stamp(begin), 'MaxResultsPerPage': 100}
+        # Amazon wants CreatedBefore at least two minutes in the past; a period ending today just runs to now.
+        if finish < now - datetime.timedelta(minutes=3):
+            query['CreatedBefore'] = stamp(finish)
+    else:
+        whole(days, 1, 30, '天数')
+        query = {'MarketplaceIds': market, 'CreatedAfter': stamp(now - datetime.timedelta(days=days)), 'MaxResultsPerPage': 100}
     if ORDER_FILTERS[status]:
         query['OrderStatuses'] = ORDER_FILTERS[status]
     rows, token = [], None
@@ -84,7 +141,7 @@ def orders(client, marketplace, days=7, status='', now=None):
             except decimal.InvalidOperation:
                 pass
     rows.sort(key=lambda r: r['purchased'], reverse=True)
-    return {'marketplace': marketplace, 'days': days, 'orders': rows, 'counts': counts, 'totals': {k: str(v) for k, v in totals.items()}, 'truncated': bool(token)}
+    return period({'marketplace': marketplace, 'days': days, 'orders': rows, 'counts': counts, 'totals': {k: str(v) for k, v in totals.items()}, 'truncated': bool(token)}, begin, finish)
 
 
 def order_items(client, order_id):
@@ -95,20 +152,18 @@ def order_items(client, order_id):
 
 
 # --- sales per day (read-only) --------------------------------------------------
-def sales(client, marketplace, days=14, now=None):
+def sales(client, marketplace, days=14, now=None, start=None, end=None):
     market = spapi.marketplace_id(marketplace, getattr(client, 'region', None))
-    whole(days, 1, 90, '天数')
-    if marketplace == 'US':
-        try:
-            zone = ZoneInfo(ZONE[marketplace])
-        except ZoneInfoNotFoundError:
-            with (Path(__file__).parent / 'zoneinfo' / 'America_Los_Angeles').open('rb') as stream:
-                zone = ZoneInfo.from_file(stream, key=ZONE[marketplace])
-    else:
-        zone = datetime.timezone(datetime.timedelta(hours=UTC_OFFSET[marketplace]))
+    zone = market_zone(marketplace)
     local = (now or datetime.datetime.now(UTC)).astimezone(zone)
-    start = (local - datetime.timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    interval = start.isoformat(timespec='seconds') + '--' + local.isoformat(timespec='seconds')
+    begin = finish = None
+    if start is not None or end is not None:
+        begin, finish, days = date_range(marketplace, start, end, 90, now)
+        interval = begin.isoformat(timespec='seconds') + '--' + finish.isoformat(timespec='seconds')
+    else:
+        whole(days, 1, 90, '天数')
+        first = (local - datetime.timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        interval = first.isoformat(timespec='seconds') + '--' + local.isoformat(timespec='seconds')
     payload = client.call('GET', '/sales/v1/orderMetrics', {'marketplaceIds': market, 'interval': interval, 'granularity': 'Day', 'granularityTimeZone': ZONE[marketplace]}).get('payload') or []
     rows, units, count, total, currency = [], 0, 0, decimal.Decimal(0), ''
     for item in payload:
@@ -122,7 +177,7 @@ def sales(client, marketplace, days=14, now=None):
             total += decimal.Decimal(amount['amount'] or '0')
         except decimal.InvalidOperation:
             pass
-    return {'marketplace': marketplace, 'days': days, 'rows': rows, 'units': units, 'orders': count, 'sales': str(total), 'currency': currency}
+    return period({'marketplace': marketplace, 'days': days, 'rows': rows, 'units': units, 'orders': count, 'sales': str(total), 'currency': currency}, begin, finish)
 
 
 def overview(client, marketplace, now=None):
@@ -168,16 +223,21 @@ class Reports:
         self.lock = threading.Lock()
         self.items = {}
 
-    def create(self, client, kind, marketplace, days=7, now=None):
+    def create(self, client, kind, marketplace, days=7, now=None, start=None, end=None):
         market = spapi.marketplace_id(marketplace, getattr(client, 'region', None))
         if kind not in REPORTS:
             raise ValueError('报告类型无效')
         report_type, label, dated = REPORTS[kind]
         body = {'reportType': report_type, 'marketplaceIds': [market]}
         if dated:
-            whole(days, 1, 30, '天数')
             now = now or datetime.datetime.now(UTC)
-            body.update(dataStartTime=stamp(now - datetime.timedelta(days=days)), dataEndTime=stamp(now))
+            if start is not None or end is not None:
+                begin, finish, days = date_range(marketplace, start, end, 30, now)
+                body.update(dataStartTime=stamp(begin), dataEndTime=stamp(finish))
+                label += '（%s 至 %s）' % (start, end)
+            else:
+                whole(days, 1, 30, '天数')
+                body.update(dataStartTime=stamp(now - datetime.timedelta(days=days)), dataEndTime=stamp(now))
         report_id = str(client.call('POST', '/reports/2021-06-30/reports', None, body).get('reportId') or '')
         if not re.fullmatch(r'[A-Za-z0-9-]{1,80}', report_id):
             raise spapi.SpApiError('亚马逊没有返回报告编号')
