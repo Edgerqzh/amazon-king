@@ -106,6 +106,20 @@ class InventoryTests(unittest.TestCase):
         rows = inventory.read_tables(text.encode('utf-8'), '库存.csv')[0]['rows']
         self.assertEqual(rows[-1][1], ['999', '20" 行李箱, 黑色', '行李箱'])
 
+    def test_team_sheet_headers_find_sku_and_the_most_specific_category(self):
+        # Headers from a real team sheet: SKU with extra words, both 大类 and 小类, and a "类目关键词" column.
+        headers = ['上架就用这个SKU', '商品大类', '商品小类', '品名', '图', '参数', 'UAE采购成本(AED)', '库存', '类目关键词', '链接', '备注']
+        self.assertEqual(inventory.mapping_for(headers), {'sku': 0, 'title': 3, 'category': 2})
+        self.assertEqual(inventory.mapping_for(['SKU', '商品大类', '品名'])['category'], 1)  # only the broad level: still better than none
+        self.assertEqual(inventory.mapping_for(['SKU', '类别', '商品小类', '品名'])['category'], 2)
+        self.assertIsNone(inventory.mapping_for(['父SKU', '子SKU', '品名'])['sku'])  # two candidates: let the person choose
+        self.assertIsNone(inventory.mapping_for(['SKU', '品名', '类目关键词'])['category'])
+        self.assertEqual(inventory.mapping_for(['货号', '品名', '类目'])['category'], 2)  # existing exact names unchanged
+        rows = [headers] + [['Z1', '厨房电器', '绞肉机', 'SK-06001 绞肉机', '', '', '130', '1', 'meat grinder', '', ''],
+                            ['Z2', '家用电器', '吸尘器', 'SK-3378 吸尘器', '', '', '95', '16', '', '', '']]
+        report = inventory.analyze(make_book({'Sheet1': rows}), 'stock.xlsx', 'AE', [], sheet='Sheet1')
+        self.assertEqual(sorted(i['category'] for i in report['items']), ['吸尘器', '绞肉机'])
+
     def test_unknown_is_not_a_missing_template(self):
         r = self.report('SKU,品名\n001,特殊商品XYZ\n')
         self.assertEqual(r['summary']['missing'], 0)

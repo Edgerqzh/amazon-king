@@ -144,11 +144,40 @@ def read_tables(data, filename):
         return tables
 
 
+# Category headers in order of preference: the most specific level first ("商品小类" beats "商品大类").
+CATEGORY_TIERS = (
+    ['商品小类', '小类', '产品小类', '小类目', '商品品类', '产品品类', '品类', '三级类目', '末级类目', '细分类目', '细分类别'],
+    ALIASES['category'],
+    ['商品大类', '大类', '产品大类', '大类目', '一级类目'],
+)
+NOT_CATEGORY = ('关键词', 'keyword', '链接', 'link', 'url', '备注', '说明')
+
+
 def mapping_for(headers):
-    result = {}
-    for field, aliases in ALIASES.items():
-        matches = [i for i, h in enumerate(headers) if norm(h) in {norm(a) for a in aliases}]
-        result[field] = matches[0] if len(matches) == 1 else None
+    names = [norm(h) for h in headers]
+
+    def single(matches):
+        return matches[0] if len(matches) == 1 else None
+
+    def exact(aliases):
+        wanted = {norm(a) for a in aliases}
+        return [i for i, n in enumerate(names) if n in wanted]
+
+    result = {field: single(exact(aliases)) for field, aliases in ALIASES.items()}
+    if result['sku'] is None and not exact(ALIASES['sku']):
+        # Team sheets often add words around it, e.g. "上架就用这个SKU"; one such column is clearly the SKU.
+        result['sku'] = single([i for i, n in enumerate(names) if 'sku' in n and 'asin' not in n])
+    if not exact(CATEGORY_TIERS[0]) and result['category'] is not None:
+        return result
+    for tier in CATEGORY_TIERS:
+        matches = exact(tier)
+        if matches:
+            result['category'] = single(matches)
+            return result
+    # Last resort: one header that mentions a category, but not "类目关键词" / links / notes.
+    loose = [i for i, n in enumerate(names) if any(w in n for w in ('小类', '品类', '类目', '类别', '分类'))
+             and not any(norm(w) in n for w in NOT_CATEGORY) and i not in (result['sku'], result['title'])]
+    result['category'] = single(loose)
     return result
 
 
