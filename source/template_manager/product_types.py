@@ -24,6 +24,13 @@ FAMILIES = [
     ('手链', ['手链', 'bracelet']),
     ('洗发水', ['洗发水', '洗发露', 'shampoo']),
     ('台灯', ['台灯', 'desk lamp', 'table lamp']),
+    ('吊灯', ['吊灯', '水晶吊灯', 'pendant light', 'pendant lamp', 'chandelier']),
+    ('射灯', ['射灯', '天花灯', '轨道灯', 'spotlight', 'spot light', 'track light']),
+    ('筒灯', ['筒灯', 'downlight', 'down light']),
+    ('壁灯', ['壁灯', 'wall lamp', 'wall light', 'wall sconce']),
+    ('吸顶灯', ['吸顶灯', 'ceiling light', 'ceiling lamp']),
+    ('落地灯', ['落地灯', 'floor lamp']),
+    ('灯带', ['灯带', 'led strip', 'light strip', 'strip light']),
     ('电风扇', ['电风扇', 'electric fan']),
 ]
 

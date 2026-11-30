@@ -120,6 +120,24 @@ class InventoryTests(unittest.TestCase):
         report = inventory.analyze(make_book({'Sheet1': rows}), 'stock.xlsx', 'AE', [], sheet='Sheet1')
         self.assertEqual(sorted(i['category'] for i in report['items']), ['吸尘器', '绞肉机'])
 
+    def test_sheet_without_header_row_reads_every_row_and_guesses_columns(self):
+        # Shape of a real team sheet (LL灯.xlsx): no header, SKU / 品名 / 空 / 参数 / 型号 / 尺寸 / 成本 / 渠道价 / 库存 / 定价.
+        rows = [['LL119-1', '现代轻奢砂纹亚克力圆环单圈吊灯', '', '三色调光 60*60*12', 'Z6801-600', '65*65*15', '400', '440', '10', '902.99'],
+                ['LL127-1', 'LED天花射灯(1件装）', '', '12W 4000k', 'FH-75 BK', '', '15', '16.5', '50', '65.99'],
+                ['LL130-1', 'LED薄体嵌入式吊灯开孔筒灯 9w(1件装）', '', '9w 3000k', 'TD-9', '', '8', '9', '30', '39.99'],
+                ['LL140', '现代轻奢风水晶壁灯', '', 'E14', 'BD-1', '', '90', '99', '3', '199.99']]
+        data = make_book({'Sheet1': rows})
+        info = inventory.inspect(data, 'LL灯.xlsx')
+        self.assertEqual((info['header_row'], info['mapping']), (0, {'sku': 0, 'title': 1, 'category': None}))
+        self.assertEqual(info['headers'][:2], ['第 1 列', '第 2 列']);self.assertIn('没有表头行', info['warnings'][0])
+        report = inventory.analyze(data, 'LL灯.xlsx', 'AE', [], sheet='Sheet1', header_row=0, mapping=info['mapping'])
+        self.assertEqual(report['header_row'], 0)
+        self.assertEqual([i['sku'] for i in report['items']], ['LL119-1', 'LL127-1', 'LL130-1', 'LL140'])  # row 1 is a product too
+        self.assertEqual([i['suggested_category'] for i in report['items']], ['吊灯', '射灯', '筒灯', '壁灯'])  # "吊灯开孔筒灯" is a downlight
+        # A sheet with a real header row is unchanged, even when its header names are unknown.
+        normal = make_book({'Sheet1': [['编号', '描述', '数量', '价格']] + [r[:2] + [r[8], r[9]] for r in rows]})
+        self.assertEqual(inventory.inspect(normal, 'a.xlsx')['header_row'], 1)
+
     def test_unknown_is_not_a_missing_template(self):
         r = self.report('SKU,品名\n001,特殊商品XYZ\n')
         self.assertEqual(r['summary']['missing'], 0)

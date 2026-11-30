@@ -181,18 +181,70 @@ def mapping_for(headers):
     return result
 
 
+NO_HEADER = 0  # header_row 0: the sheet has no header row; every row is a product.
+CODE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_\-./#]{1,40}')
+NUMBER = re.compile(r'-?\d+(?:\.\d+)?')
+HAN = re.compile(r'[一-鿿]')
+
+
+def mapping_from_data(rows):
+    """Guess SKU / name columns of a sheet without headers from what the cells hold.
+
+    SKU: the leftmost column whose values look like codes (LL119-1), almost all different and not plain numbers.
+    Name: the leftmost column of mostly Chinese text (product names come before parameters in team sheets).
+    """
+    sample = [values for _, values in rows[:200]]
+    width = max((len(v) for v in sample), default=0)
+    result = {'sku': None, 'title': None, 'category': None}
+    for col in range(width):
+        cells = [v[col].strip() for v in sample if col < len(v) and v[col].strip()]
+        if len(cells) < max(2, len(sample) * 0.6):
+            continue
+        if result['sku'] is None and result['title'] is None:
+            codes = [c for c in cells if CODE.fullmatch(c) and not NUMBER.fullmatch(c)]
+            if len(codes) >= len(cells) * 0.9 and len(set(cells)) >= len(cells) * 0.9:
+                result['sku'] = col
+                continue
+        if result['title'] is None and sum(bool(HAN.search(c)) for c in cells) >= len(cells) * 0.6 and sum(map(len, cells)) / len(cells) >= 4:
+            result['title'] = col
+    return result
+
+
+def headerless(rows):
+    """True when row 1 is already a product: no known header names, but the cells hold codes, names and prices."""
+    first = rows[0][1]
+    if any(v is not None for v in mapping_for(first).values()):
+        return False
+    guess = mapping_from_data(rows)
+    if guess['title'] is None or sum(bool(NUMBER.fullmatch(v.strip())) for v in first) < 2:
+        return False
+    return guess['sku'] is None or bool(CODE.fullmatch(first[guess['sku']].strip()))
+
+
 def header_info(table, header_row=None):
     rows = table['rows']
     if not rows:
         raise ValueError('所选工作表没有数据')
     if header_row is None:
         position = max(range(min(30, len(rows))), key=lambda i: sum(v is not None for v in mapping_for(rows[i][1]).values()))
+        if position == 0 and headerless(rows):
+            position = -1
+    elif header_row in (NO_HEADER, str(NO_HEADER)):
+        position = -1
     else:
         position = next((i for i, row in enumerate(rows) if row[0] == int(header_row)), None)
         if position is None:
             raise ValueError('指定表头行不存在或为空')
+    if position == -1:
+        # No header row: name the columns "第 N 列" and treat every row as a product.
+        width = max(len(values) for _, values in rows)
+        return position, ['第 %d 列' % (i + 1) for i in range(width)], mapping_from_data(rows)
     headers = rows[position][1]
     return position, headers, mapping_for(headers)
+
+
+def header_row_number(table, position):
+    return NO_HEADER if position == -1 else table['rows'][position][0]
 
 
 def header_warnings(headers,mapping):
@@ -211,7 +263,8 @@ def inspect(data, filename, sheet=None, header_row=None):
     if selected is None:
         raise ValueError('工作表不存在或为空')
     pos, headers, mapping = header_info(selected, header_row)
-    return {'sheet': selected['name'], 'sheets': [{'name': t['name'], 'rows': len(t['rows'])} for t in nonempty], 'header_row': selected['rows'][pos][0], 'headers': headers, 'mapping': mapping, 'preview': [r[1] for r in selected['rows'][pos + 1:pos + 4]], 'warnings': selected['warnings']+header_warnings(headers,mapping)}
+    notes = ['这张表没有表头行：第 1 行就当作商品，已按内容猜出 SKU 和品名列，请核对下方列映射。'] if pos == -1 else []
+    return {'sheet': selected['name'], 'sheets': [{'name': t['name'], 'rows': len(t['rows'])} for t in nonempty], 'header_row': header_row_number(selected, pos), 'headers': headers, 'mapping': mapping, 'preview': [r[1] for r in selected['rows'][pos + 1:pos + 4]], 'warnings': selected['warnings']+notes+header_warnings(headers,mapping)}
 
 
 def hits(text, resolver=None):
@@ -236,6 +289,17 @@ def hits(text, resolver=None):
         found += resolver.hits(text)
         found = list({label: (label, word) for label, word in found}.values())
     return found
+
+
+def head_noun(title, inferred):
+    """The family whose Chinese word comes last in a Chinese product name, or None when unclear."""
+    folded = unicodedata.normalize('NFKC', title or '').casefold()
+    if not HAN.search(folded) or any(word.isascii() for _, word in inferred):
+        return None
+    ends = sorted(((folded.rfind(word) + len(word), family) for family, word in inferred if folded.rfind(word) >= 0), reverse=True)
+    if len(ends) < 2 or ends[0][0] == ends[1][0]:
+        return None
+    return ends[0][1]
 
 
 def template_candidates(category, inferred, same_site, shop=GLOBAL_SHOP, resolver=None):
@@ -389,6 +453,11 @@ def analyze(data, filename, marketplace, templates, sheet=None, header_row=None,
                     evidence += '；参考描述列：' + '、'.join(context_columns)
             if len(inferred) > 1:
                 label = ' / '.join(f for f, _ in inferred)
+                head = head_noun(title, inferred)
+                if head:
+                    # "嵌入式吊灯开孔筒灯" is a downlight: in a Chinese name the product noun comes last.
+                    label = head
+                    evidence += '；品名里有多个类别词，按中文品名习惯取最后一个：' + head
         if related:
             evidence += '；' + related[0][2]
         if exact:
@@ -424,4 +493,4 @@ def analyze(data, filename, marketplace, templates, sheet=None, header_row=None,
     used_ids = {r['template']['id'] for r in records if r['template']}
     template_supports = {t['id']: {'product_types': declared_types(t), 'product_type_labels': type_labels(t, resolver)} for t in same_site if t['id'] in used_ids}
     coverage_warnings = [t['original_name']+'：'+warning for t in same_site for warning in (t.get('metadata') or {}).get('product_type_warnings', [])]
-    return summarize({'alias_revision': revision(alias_rules), 'template_supports': template_supports, 'table_type': table_type, 'filename': filename, 'marketplace': marketplace, 'shop': shop, 'sheet': sheet, 'header_row': table['rows'][pos][0], 'items': records, 'warnings': table['warnings'] + header_warnings(headers,cols) + coverage_warnings + ['结果只检查模板覆盖，不检查商品资料。类目匹配依据库内登记信息，不代表亚马逊官方类目审核；同名模板仍需核对适用范围。', '缺少模板指无同店铺/通用、同站点同登记类目，可能存在不同命名；品名/属性推断只供确认，不自动判定缺失。', '本地规则不读取图片；开启 AI 图片分析后才读取支持格式的内嵌图片。', '库存文件仅在本次请求内分析，不存入共享模板库。']}, resolver)
+    return summarize({'alias_revision': revision(alias_rules), 'template_supports': template_supports, 'table_type': table_type, 'filename': filename, 'marketplace': marketplace, 'shop': shop, 'sheet': sheet, 'header_row': header_row_number(table, pos), 'items': records, 'warnings': table['warnings'] + header_warnings(headers,cols) + coverage_warnings + ['结果只检查模板覆盖，不检查商品资料。类目匹配依据库内登记信息，不代表亚马逊官方类目审核；同名模板仍需核对适用范围。', '缺少模板指无同店铺/通用、同站点同登记类目，可能存在不同命名；品名/属性推断只供确认，不自动判定缺失。', '本地规则不读取图片；开启 AI 图片分析后才读取支持格式的内嵌图片。', '库存文件仅在本次请求内分析，不存入共享模板库。']}, resolver)
